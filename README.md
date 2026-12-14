@@ -1,111 +1,97 @@
-# Sentinel-2 Land Cover Classifier
+# Multi-Sensor LULC Classifier
 
-Interactive Google Earth Engine (GEE) application for supervised land cover classification using **Sentinel-2 Surface Reflectance (`COPERNICUS/S2_SR_HARMONIZED`)** imagery. Supports **Random Forest (RF)**, **Gradient Tree Boost (GTB)**, and **Support Vector Machine (SVM)** classifiers with built-in accuracy evaluation, area statistics, and GeoTIFF or GEE Asset export.
+<p>
+  <img src="https://img.shields.io/badge/Google_Earth_Engine-4285F4?style=flat&logo=googleearthengine&logoColor=FFFFFF" alt="Google Earth Engine" />
+  <img src="https://img.shields.io/badge/JavaScript-F7DF1E?style=flat&logo=javascript&logoColor=1D1D1F" alt="JavaScript" />
+  <img src="https://img.shields.io/badge/Sentinel--2_%26_Landsat_5--9-047857?style=flat" alt="Sentinel-2 and Landsat 5-9" />
+  <img src="https://img.shields.io/badge/SAR_%26_DEM_Predictors-B45309?style=flat" alt="SAR and DEM Predictors" />
+  <img src="https://img.shields.io/badge/RF_%7C_GTB_%7C_SVM-1D4ED8?style=flat" alt="RF GTB SVM" />
+  <img src="https://img.shields.io/badge/License-MIT-334155?style=flat" alt="MIT License" />
+</p>
 
-**Live App:** [Open Sentinel-2 Land Cover Classifier](https://ee-rdhgstwnn18.projects.earthengine.app/view/sentinel-2-land-cover-classifier)
+Interactive multi-sensor **Google Earth Engine (GEE)** application for supervised **Land Use / Land Cover (LULC)** classification across **1984–2026**, harmonizing **Sentinel-2 SR (`10 m`)**, **Landsat 8 & 9 (`30 m`)**, and **Landsat 5 & 7 (`30 m`)** with optional **Copernicus DEM GLO-30** and **Sentinel-1 SAR** machine learning predictors.
 
-![Sentinel-2 Land Cover Classifier Interface](assets/preview.png)
+**[Open Live GEE App](https://ee-rdhgstwnn18.projects.earthengine.app/view/multi-sensor-lulc-classifier)** · **[Portfolio (rdhgstwn.vercel.app)](https://rdhgstwn.vercel.app)**
 
-*Live GEE App interface showing the Jawa Barat administrative boundary (FAO GAUL 2015) with a 2024 Cloud Score+ Sentinel-2 True Color RGB median composite (226 scenes).*
+![Multi-Sensor LULC Classifier Interface](assets/preview.png)
+
+*Live GEE App showing Kota Bogor (FAO GAUL 2025) with a Cloud Score+ Sentinel-2 10 m True Color composite + Copernicus DEM GLO-30 predictors loaded in the Graphite Pro three-pane UI.*
 
 ---
 
-## Features
+## Supported Multi-Sensor & Predictor Catalog
 
-- **Flexible Area of Interest (AOI):** Search global administrative boundaries (FAO GAUL 2015 at Country, Province/State, or District/City levels), load a `FeatureCollection` from your GEE Assets, or draw a custom polygon/rectangle on the map.
-- **Sentinel-2 Cloud Masking & Compositing:** Filter by date range and scene cloud threshold, mask clouds with **Cloud Score+**, **ESA SCL**, or **QA60**, and generate annual median, dry-season (lowest NDVI quartile), or wet-season (highest NDVI quartile) composites.
-- **26 Input Features (10 Bands + 16 Spectral Indices):** Combines 10 Sentinel-2 reflectance bands (`B2`–`B8A`, `B11`, `B12`) with 16 computed indices (`NDVI`, `EVI2`, `CAI`, `NDWI`, `GCVI`, `SAVI`, `PRI`, `HALL_COVER`, `IRECI`, `NDRE`, `MNDWI`, `NDMI`, `NDBI`, `NBR`, `GVS`, `NDFI`).
-- **3 Configurable Classifiers:** Tune hyperparameters for `smileRandomForest`, `smileGradientTreeBoost`, or `libsvm`, along with a customizable train/validation split ratio.
-- **5 Standard Color Schemes:** One-click class presets for **KLHK**, **ESA WorldCover**, **IGBP**, **MapBiomas**, and **NLCD**, plus custom manual class entry.
-- **Flexible Training Samples:** Digitize point/polygon samples directly on the map or import labeled `FeatureCollection` assets with automatic attribute column detection and unique class extraction.
-- **Accuracy & Area Analytics:** Displays Overall Accuracy (OA), Kappa coefficient, per-class area in hectares (`Ha`), percentage shares, total classified area (`Ha` and `km²`), column chart, and donut chart in a collapsible analytics panel.
-- **Bilingual Interface:** Switch between **English (EN)** and **Bahasa Indonesia (ID)** at any time.
+| Dataset / Predictor | GEE Collection ID | Native Scale | Temporal Span | Role in Classification |
+| :--- | :--- | :---: | :---: | :--- |
+| **Sentinel-2 SR Harmonized** | `COPERNICUS/S2_SR_HARMONIZED` + `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED` | `10 m` | `2017–2026` | 10 optical + Red-Edge bands & 16 spectral indices (`IRECI`, `NDRE` included) |
+| **Landsat 8 & 9 OLI/TIRS** *(C2 T1 L2)* | `LANDSAT/LC08/C02/T1_L2`, `LC09` | `30 m` | `2013–2026` | 6 harmonized optical bands + 14 spectral indices; `QA_PIXEL` cloud mask |
+| **Landsat 5 & 7 TM/ETM+** *(C2 T1 L2)* | `LANDSAT/LT05/C02/T1_L2`, `LE07` | `30 m` | `1984–2022` | Historical LULC archive (e.g., 1995, 2004, 2010); 6 bands + 14 indices |
+| **Copernicus DEM GLO-30** *(optional)* | `COPERNICUS/DEM/GLO30` | `30 m` | Global | `ELEV` & `SLOPE` topographic predictors for highland/forest separation |
+| **Sentinel-1 SAR GRD** *(optional)* | `COPERNICUS/S1_GRD` (`IW`, `VV`/`VH`) | `10 m` | `2015–2026` | `SAR_VV`, `SAR_VH`, `SAR_RATIO` (`VV − VH` dB) for cloud-prone tropical areas |
+
+> **Auto Best Optical Mode:** Set any historical or modern date range (`1984–2026`) and the engine automatically selects **Sentinel-2 (`2017+`)**, **Landsat 8/9 (`2013–2016`)**, or **Landsat 5/7 (`1984–2012`)**, harmonizing band names and matching export/sampling resolution automatically.
+
+---
+
+## Key Capabilities
+
+- **Modern Multi-Source AOI Boundaries:**
+  - **FAO GAUL 2025** (`FAO/GAUL/2025/level0..2`) — latest UN/FAO global boundaries.
+  - **geoBoundaries v6.0.0** (`WM/geoLab/geoBoundaries/600/ADM0..ADM2`) — open-license boundaries reflecting modern provincial and regency divisions.
+  - **FAO GAUL 2015** (`FAO/GAUL/2015/level0..2`) — legacy compatibility fallback.
+  - **Personal GEE Asset** folder scanner for custom Shapefiles (`FeatureCollection`) + interactive Polygon / Rectangle drawing tools.
+- **Cloud Masking & Seasonal Compositing:** Supports **Cloud Score+**, **ESA SCL**, and **QA60** for Sentinel-2, and **`QA_PIXEL`** bitmask filtering for Landsat 5–9, with Annual Median, Dry Season (lowest NDVI quartile), and Wet Season (highest NDVI quartile) composites.
+- **Up to 31 Input ML Predictors:** Harmonized optical bands (`BLUE`, `GREEN`, `RED`, `NIR`, `SWIR1`, `SWIR2`, plus `RE1`–`RE3` & `NIR2` on Sentinel-2), 14–16 spectral indices (`NDVI`, `EVI2`, `CAI`, `NDWI`, `GCVI`, `SAVI`, `PRI`, `HALL_COVER`, `MNDWI`, `NDMI`, `NDBI`, `NBR`, `GVS`, `NDFI`, plus `IRECI` & `NDRE`), optional `ELEV`/`SLOPE`, and optional `SAR_VV`/`SAR_VH`/`SAR_RATIO`.
+- **3 Configurable Machine Learning Classifiers:** Tune hyperparameters for `smileRandomForest` (RF), `smileGradientTreeBoost` (GTB), or `libsvm` (SVM) with customizable train/validation split.
+- **5 Standard Classification Schemes:** One-click presets for **KLHK**, **ESA WorldCover**, **IGBP**, **MapBiomas**, and **NLCD**, plus manual class creation and GEE Asset training sample import.
+- **Accuracy & Area Analytics:** Overall Accuracy (OA), Kappa coefficient, active pipeline tag, per-class area breakdown (`Ha`, `%`, `km²`), Column Chart, and Donut Chart.
+- **Bilingual Graphite Pro UI (`EN` / `ID`):** Instant language switching and collapsible analytics drawer.
 
 ---
 
 ## Usage Modes: Live App vs. GEE Code Editor
 
-Because Google Earth Engine Apps restrict private asset browsing and background export tasks, choose the mode that matches your workflow:
+| Capability | Live GEE App | GEE Code Editor (`multi-sensor-lulc-classifier.js`) |
+| :--- | :---: | :---: |
+| No Google Earth Engine account required | Yes | No |
+| FAO GAUL 2025, geoBoundaries v6.0.0 & manual AOI drawing | Yes | Yes |
+| Multi-sensor compositing (`1984–2026`), DEM/SAR & ML classification | Yes | Yes |
+| Manual training sample digitization, accuracy metrics & charts | Yes | Yes |
+| Browse/import private GEE Asset shapefiles | Public assets only | Yes |
+| Export GeoTIFF to Google Drive or GEE Asset | No | Yes (via **Tasks** tab) |
 
-| Capability | Live GEE App | GEE Code Editor (`sentinel-2-land-cover-classifier.js`) |
-|---|---|---|
-| No Google Earth Engine account required | Yes | No (requires GEE account) |
-| FAO GAUL 2015 boundaries & manual AOI drawing | Yes | Yes |
-| Sentinel-2 compositing, spectral layers & classification | Yes | Yes |
-| Manual training sample digitization & charts | Yes | Yes |
-| Browse/import private GEE Asset shapefiles | Limited to public assets | Yes |
-| Export GeoTIFF to Google Drive or GEE Asset | No (no Tasks tab in GEE Apps) | Yes (via **Tasks** tab) |
+### Option 1 — Live Earth Engine App
+Open **[ee-rdhgstwnn18.projects.earthengine.app/view/multi-sensor-lulc-classifier](https://ee-rdhgstwnn18.projects.earthengine.app/view/multi-sensor-lulc-classifier)** directly in your browser.
 
-### Option 1: Use the Live App
-Open the [Live App](https://ee-rdhgstwnn18.projects.earthengine.app/view/sentinel-2-land-cover-classifier) in your browser to run interactive classifications without writing code.
-
-### Option 2: Run in GEE Code Editor (Full Features)
-1. Sign in to [Google Earth Engine Code Editor](https://code.earthengine.google.com/).
-2. Create a new script and copy the contents of [sentinel-2-land-cover-classifier.js](sentinel-2-land-cover-classifier.js).
-3. Click **Run** to launch the interactive interface inside Code Editor.
-4. Use **Tasks** on the right pane of Code Editor to start queued Google Drive or GEE Asset exports.
-
----
-
-## Step-by-Step Workflow
-
-1. **Define AOI:** Search an administrative region (FAO GAUL 2015), load a boundary from your GEE Assets, or draw a polygon/rectangle on the map.
-2. **Load Sentinel-2 Composite:** Set start/end dates, cloud percentage threshold, cloud masking method, and compositing strategy, then click **Load Sentinel-2 Composite**.
-3. **Configure Classifier:** Choose RF, GTB, or SVM, adjust hyperparameters, and set the train/validation split ratio.
-4. **Add Classes & Training Samples:** Pick classes from a preset palette (or enter them manually) and click **+ Add Class**, or enable **Import training samples from GEE Asset**. Select an active class and digitize points or polygons on the map.
-5. **Run Classification:** Click **Run Classification** to render the classified map layer, accuracy metrics, and area charts.
-6. **Export Result (Code Editor):** Choose Google Drive (`GeoTIFF`) or GEE Asset, pick spatial resolution (`10 m`, `20 m`, or `30 m`), and click **Submit Export Task**.
-
----
-
-## Spectral Features & Methodology Notes
-
-- **Surface Reflectance Bands (10):** `B2`, `B3`, `B4`, `B5`, `B6`, `B7`, `B8`, `B8A`, `B11`, `B12` scaled by `0.0001`.
-- **Spectral Indices (16):**
-  - Standard indices: `NDVI`, `EVI2`, `CAI`, `NDWI` (McFeeters, `(B3 - B8) / (B3 + B8)`), `GCVI`, `SAVI`, `IRECI`, `NDRE`, `MNDWI`, `NDMI` (Gao, `(B8 - B11) / (B8 + B11)`), `NDBI`, and `NBR`.
-  - Lightweight broadband proxies used as supplementary features: `PRI` (`(B2 - B3) / (B2 + B3)`), `HALL_COVER`, `GVS`, and `NDFI`.
-- **Accuracy Reporting:** Overall Accuracy and Kappa come directly from the held-out validation split (`errorMatrix`) with no artificial penalty. When only manually digitized samples are used without an external validation dataset, the analytics panel displays an inline notice indicating internal split validation.
-
----
-
-## Datasets & Stack
-
-| Component | Source / API |
-|---|---|
-| Platform | Google Earth Engine JavaScript API & `ui.*` Widgets |
-| Satellite Imagery | `COPERNICUS/S2_SR_HARMONIZED` (Sentinel-2A/2B/2C Surface Reflectance) |
-| Cloud Masking | `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED`, `SCL`, `QA60` |
-| Admin Boundaries | `FAO/GAUL/2015/level0`, `level1`, `level2` |
-| ML Classifiers | `ee.Classifier.smileRandomForest`, `ee.Classifier.smileGradientTreeBoost`, `ee.Classifier.libsvm` |
-
----
-
-## Limitations
-
-- **Administrative Boundaries:** FAO GAUL 2015 boundaries are historical and may differ from recent official national boundaries (for example, post-2015 provincial or district splits). Load your own GEE Asset shapefile for official boundaries.
-- **Compute Limits:** Running 10 m classification and area reduction over country-scale or very large provincial AOIs may trigger GEE memory or timeout limits. Use smaller AOIs or export the classified raster for heavy analyses.
-- **Exports & Private Assets:** Available only when running the script inside the GEE Code Editor.
+### Option 2 — GEE Code Editor (Full Export & Private Asset Support)
+1. Copy [`multi-sensor-lulc-classifier.js`](./multi-sensor-lulc-classifier.js) into [code.earthengine.google.com](https://code.earthengine.google.com/) and click **Run**.
+2. Load or draw an AOI, select a sensor & date range (`1984–2026`), optionally toggle **DEM** or **Sentinel-1 SAR**, and click **Load Satellite Composite**.
+3. Configure RF, GTB, or SVM, register at least 2 classes, digitize or import training samples, and click **Run Classification**.
+4. Queue an export to **Google Drive (`GeoTIFF`)** or **GEE Asset**, then start the job in the **Tasks** tab.
 
 ---
 
 ## Repository Structure
 
 ```text
-.
+Multi-Sensor-LULC-Classifier/
+├── .gitignore                        # Excludes local rasters, shapefiles, and secrets
+├── LICENSE                           # MIT License
+├── README.md                         # Multi-sensor catalog, workflow, and usage guide
 ├── assets/
-│   └── preview.png                        # App UI preview screenshot
-├── sentinel-2-land-cover-classifier.js    # Self-contained GEE App / Code Editor script
-├── LICENSE                                # MIT License
-└── README.md
+│   └── preview.png                   # Live GEE App interface screenshot
+└── multi-sensor-lulc-classifier.js   # Self-contained GEE App script (strict ES5)
 ```
 
 ---
 
-## License
+## Limitations
 
-This project is licensed under the [MIT License](LICENSE).
+- **Compute Limits:** Running `10 m` Sentinel-2 classification + area reduction over very large provincial or national AOIs may hit GEE memory/timeout limits. Use smaller regency-level AOIs, switch to `30 m` Landsat, or export the classified raster via Code Editor.
+- **Internal Validation Notice:** When classifying purely with manually digitized samples (without an external validation dataset), the analytics panel flags that Overall Accuracy and Kappa come from an internal train/validation split.
 
-## Author
+---
 
-**Ridho Gustiawan** | GIS & Remote Sensing Analyst
-[GitHub](https://github.com/rdhgstwn) · [LinkedIn](https://www.linkedin.com/in/rdhgstwn)
+## License & Author
+
+Licensed under the [MIT License](./LICENSE) — built by **Ridho Gustiawan** ([Portfolio](https://rdhgstwn.vercel.app) · [GitHub](https://github.com/rdhgstwn) · [LinkedIn](https://www.linkedin.com/in/rdhgstwn)).

@@ -1,22 +1,88 @@
 // =============================================================================
-// Sentinel-2 Land Cover Classifier (Google Earth Engine App)
-// Author: Ridho Gustiawan (https://github.com/rdhgstwn)
+// Multi-Sensor LULC Classifier (Google Earth Engine App) — v2.0
+// Author : Ridho Gustiawan (https://rdhgstwn.vercel.app | https://github.com/rdhgstwn)
 // License: MIT
 //
-// Interactive land cover classification using Sentinel-2 SR Harmonized imagery
-// with Random Forest (RF), Gradient Tree Boost (GTB), and SVM classifiers.
-// Supports FAO GAUL 2015 boundaries, GEE Asset shapefiles, manual drawing,
-// 16 spectral indices, 5 standard palette schemes, accuracy/area analytics,
-// and GeoTIFF/Asset export (via GEE Code Editor).
+// Interactive Land Use / Land Cover (LULC) classification (1984–2026) using
+// Random Forest (RF), Gradient Tree Boost (GTB), and SVM classifiers across:
+//   - Copernicus Sentinel-2 SR Harmonized + Cloud Score+ (10m, 2017–2026)
+//   - USGS Landsat 8 & 9 Collection 2 Tier 1 Level 2 (30m, 2013–2026)
+//   - USGS Landsat 5 & 7 Collection 2 Tier 1 Level 2 (30m, 1984–2022)
+//   - Optional auxiliary ML predictors: Copernicus DEM GLO-30 (Elevation, Slope)
+//     and Sentinel-1 SAR GRD (VV, VH, VV-VH dB ratio, 2015–2026).
+//   - Modern AOI boundaries: FAO GAUL 2025, geoBoundaries v6.0.0, FAO GAUL 2015,
+//     personal GEE Assets, and interactive drawing.
 // =============================================================================
 
 // -----------------------------------------------------------------------------
-// 1. CONFIGURATION & GLOBAL STATE
+// 1. MULTI-SENSOR CATALOG, CONFIGURATION, STATE & DESIGN TOKENS (GRAPHITE PRO)
 // -----------------------------------------------------------------------------
+var SENSORS = {
+  AUTO: {
+    key: 'AUTO',
+    en: 'Auto Best Optical (S2 2017+ · L8/9 2013–16 · L5/7 1984–12)',
+    id: 'Otomatis Terbaik (S2 2017+ · L8/9 2013–16 · L5/7 1984–12)',
+    shortName: 'Auto Optical',
+    scale: 10,
+    startYear: 1984,
+    endYear: 2026,
+    isS2: true,
+    noteEn: 'Auto-picks Sentinel-2 (10m, 2017+), Landsat 8/9 (30m, 2013–2016), or Landsat 5/7 (30m, 1984–2012) by date range.',
+    noteId: 'Otomatis memilih Sentinel-2 (10m, 2017+), Landsat 8/9 (30m, 2013–2016), atau Landsat 5/7 (30m, 1984–2012) sesuai tanggal.'
+  },
+  S2: {
+    key: 'S2',
+    en: 'Sentinel-2 SR Harmonized (10m · 2017–2026)',
+    id: 'Sentinel-2 SR Harmonized (10m · 2017–2026)',
+    shortName: 'Sentinel-2',
+    scale: 10,
+    startYear: 2017,
+    endYear: 2026,
+    isS2: true,
+    noteEn: '10m optical + 4 Red-Edge bands · All 16 spectral indices (incl. IRECI & NDRE) + Cloud Score+.',
+    noteId: 'Optik 10m + 4 band Red-Edge · Semua 16 indeks spektral (termasuk IRECI & NDRE) + Cloud Score+.'
+  },
+  L89: {
+    key: 'L89',
+    en: 'Landsat 8 + 9 OLI/TIRS C2 L2 (30m · 2013–2026)',
+    id: 'Landsat 8 + 9 OLI/TIRS C2 L2 (30m · 2013–2026)',
+    shortName: 'Landsat 8/9',
+    scale: 30,
+    startYear: 2013,
+    endYear: 2026,
+    isS2: false,
+    noteEn: '30m Collection 2 L2 · 6 harmonized optical bands + 14 spectral indices with QA_PIXEL cloud masking.',
+    noteId: 'Collection 2 L2 30m · 6 band optik terharmonisasi + 14 indeks spektral dengan masking awan QA_PIXEL.'
+  },
+  L57: {
+    key: 'L57',
+    en: 'Landsat 5 + 7 Historical C2 L2 (30m · 1984–2022)',
+    id: 'Landsat 5 + 7 Historis C2 L2 (30m · 1984–2022)',
+    shortName: 'Landsat 5/7',
+    scale: 30,
+    startYear: 1984,
+    endYear: 2022,
+    isS2: false,
+    noteEn: '30m historical archive (e.g. 1995, 2004, 2010) · 6 optical bands + 14 indices + QA_PIXEL masking.',
+    noteId: 'Arsip historis 30m (cth: 1995, 2004, 2010) · 6 band optik + 14 indeks + masking QA_PIXEL.'
+  }
+};
+
+var SENSOR_ORDER = ['AUTO', 'S2', 'L89', 'L57'];
+
+var COMMON_OPTICAL_BANDS = ['BLUE', 'GREEN', 'RED', 'NIR', 'SWIR1', 'SWIR2'];
+var RED_EDGE_BANDS = ['RE1', 'RE2', 'RE3', 'NIR2'];
+var COMMON_INDICES = [
+  'NDVI', 'EVI2', 'CAI', 'NDWI', 'GCVI', 'SAVI', 'PRI', 'HALL_COVER',
+  'MNDWI', 'NDMI', 'NDBI', 'NBR', 'GVS', 'NDFI'
+];
+var RED_EDGE_INDICES = ['IRECI', 'NDRE'];
+
 var CFG = {
   startDate: '2024-01-01',
   endDate: '2024-12-31',
-  cloudMax: 20,
+  defaultSensor: 'AUTO',
+  cloudMax: 25,
   classProp: 'lc',
   seed: 42,
   scale: 10,
@@ -44,6 +110,10 @@ var STATE = {
   classLayers: {},
   compositeImg: null,
   compositeLayers: [],
+  activeBands: [],
+  activeScale: 10,
+  activeSensorShort: 'Sentinel-2',
+  activeFeatureSummary: '',
   classifiedImg: null,
   classifiedLayer: null,
   confMatrix: null,
@@ -59,23 +129,23 @@ var STATE = {
   rightPanelShown: true
 };
 
-// Design tokens (uses only GEE-supported ui.Widget.style() properties)
+// Graphite Pro + Deep Pine GIS tokens (1:1 rdhgstwn GEE Design System)
 var THEME = {
-  canvasBg:      '#F4F6F8',
+  canvasBg:      '#F5F5F7',
   cardBg:        '#FFFFFF',
-  subtleBg:      '#F8FAFC',
-  headerBg:      '#0F172A',
-  border:        '#E2E8F0',
-  borderStrong:  '#CBD5E1',
-  textPrimary:   '#0F172A',
-  textSecondary: '#475569',
-  textMuted:     '#64748B',
+  subtleBg:      '#F5F5F7',
+  headerBg:      '#1D1D1F',
+  border:        '#E5E5EA',
+  borderStrong:  '#D2D2D7',
+  textPrimary:   '#1D1D1F',
+  textSecondary: '#515154',
+  textMuted:     '#6E6E73',
   textInverse:   '#FFFFFF',
-  accent:        '#0F766E',
-  accentDark:    '#115E59',
-  accentSoft:    '#F0FDFA',
-  accentPill:    '#CCFBF1',
-  accentLink:    '#5EEAD4',
+  accent:        '#047857',
+  accentDark:    '#065F46',
+  accentSoft:    '#ECFDF5',
+  accentPill:    '#DCFCE7',
+  accentLink:    '#34D399',
   successBg:     '#ECFDF5',
   successBorder: '#A7F3D0',
   successText:   '#065F46',
@@ -86,13 +156,6 @@ var THEME = {
   dangerBorder:  '#FECACA',
   dangerText:    '#B91C1C'
 };
-
-var S2_BANDS = ['B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B8A', 'B11', 'B12'];
-var IDX_BACKEND = [
-  'NDVI', 'EVI2', 'CAI', 'NDWI', 'GCVI', 'SAVI', 'PRI', 'HALL_COVER',
-  'IRECI', 'NDRE', 'MNDWI', 'NDMI', 'NDBI', 'NBR', 'GVS', 'NDFI'
-];
-var ALL_BANDS = S2_BANDS.concat(IDX_BACKEND);
 
 var VIZ_INDICES = {
   NDVI: {
@@ -226,46 +289,47 @@ var IGBP_PALETTE = [
 var ACTIVE_PALETTE = KLHK_PALETTE;
 
 // -----------------------------------------------------------------------------
-// 3. SPECTRAL PROCESSING & CLOUD MASKING
+// 3. MULTI-SENSOR SPECTRAL PROCESSING & CLOUD MASKING
 // -----------------------------------------------------------------------------
-function computeIndices(img) {
-  var B2  = img.select('B2');
-  var B3  = img.select('B3');
-  var B4  = img.select('B4');
-  var B5  = img.select('B5');
-  var B6  = img.select('B6');
-  var B7  = img.select('B7');
-  var B8  = img.select('B8');
-  var B8A = img.select('B8A');
-  var B11 = img.select('B11');
-  var B12 = img.select('B12');
+function computeHarmonizedIndices(img, hasRedEdge) {
+  var B     = img.select('BLUE');
+  var G     = img.select('GREEN');
+  var R     = img.select('RED');
+  var NIR   = img.select('NIR');
+  var SWIR1 = img.select('SWIR1');
+  var SWIR2 = img.select('SWIR2');
 
-  var NDVI       = B8.subtract(B4).divide(B8.add(B4)).rename('NDVI');
-  var EVI2       = B8.subtract(B4).multiply(2.5).divide(B8.add(B4.multiply(2.4)).add(1)).rename('EVI2');
-  var CAI        = B12.divide(B11.max(1e-6)).rename('CAI');
-  // NDWI (McFeeters, 1996) for surface water; distinct from NDMI below
-  var NDWI       = B3.subtract(B8).divide(B3.add(B8)).rename('NDWI');
-  var GCVI       = B8.divide(B3.max(1e-6)).subtract(1).rename('GCVI');
-  var SAVI       = B8.subtract(B4).multiply(1.5).divide(B8.add(B4).add(0.5)).rename('SAVI');
-  // Broadband blue/green proxy for PRI
-  var PRI        = B2.subtract(B3).divide(B2.add(B3)).rename('PRI');
-  var HALL_COVER = B4.multiply(-0.017).add(B8.multiply(-0.007)).add(B12.multiply(-0.079)).add(5.22).rename('HALL_COVER');
-  var IRECI      = B7.subtract(B4).divide(B5.divide(B6.max(1e-6)).max(1e-6)).rename('IRECI');
-  var NDRE       = B8A.subtract(B5).divide(B8A.add(B5)).rename('NDRE');
-  var MNDWI      = B3.subtract(B11).divide(B3.add(B11)).rename('MNDWI');
-  // NDMI (Gao, 1996) for canopy/leaf water content
-  var NDMI       = B8.subtract(B11).divide(B8.add(B11)).rename('NDMI');
-  var NDBI       = B11.subtract(B8).divide(B11.add(B8)).rename('NDBI');
-  var NBR        = B8.subtract(B12).divide(B8.add(B12)).rename('NBR');
-  // Lightweight NDVI/NBR-based proxy for fractional greenness & NDFI
+  var NDVI       = NIR.subtract(R).divide(NIR.add(R).max(1e-6)).rename('NDVI');
+  var EVI2       = NIR.subtract(R).multiply(2.5).divide(NIR.add(R.multiply(2.4)).add(1)).rename('EVI2');
+  var CAI        = SWIR2.divide(SWIR1.max(1e-6)).rename('CAI');
+  var NDWI       = G.subtract(NIR).divide(G.add(NIR).max(1e-6)).rename('NDWI');
+  var GCVI       = NIR.divide(G.max(1e-6)).subtract(1).rename('GCVI');
+  var SAVI       = NIR.subtract(R).multiply(1.5).divide(NIR.add(R).add(0.5)).rename('SAVI');
+  var PRI        = B.subtract(G).divide(B.add(G).max(1e-6)).rename('PRI');
+  var HALL_COVER = R.multiply(-0.017).add(NIR.multiply(-0.007)).add(SWIR2.multiply(-0.079)).add(5.22).rename('HALL_COVER');
+  var MNDWI      = G.subtract(SWIR1).divide(G.add(SWIR1).max(1e-6)).rename('MNDWI');
+  var NDMI       = NIR.subtract(SWIR1).divide(NIR.add(SWIR1).max(1e-6)).rename('NDMI');
+  var NDBI       = SWIR1.subtract(NIR).divide(SWIR1.add(NIR).max(1e-6)).rename('NDBI');
+  var NBR        = NIR.subtract(SWIR2).divide(NIR.add(SWIR2).max(1e-6)).rename('NBR');
   var GVS        = NDVI.multiply(100).divide(NDVI.abs().multiply(100).add(NBR.abs().multiply(100)).add(1)).rename('GVS');
   var npvProxy   = NDVI.multiply(-1).add(1);
   var NDFI       = GVS.subtract(npvProxy).divide(GVS.add(npvProxy).max(1e-6)).rename('NDFI');
 
-  return img.addBands([
+  var out = img.addBands([
     NDVI, EVI2, CAI, NDWI, GCVI, SAVI, PRI, HALL_COVER,
-    IRECI, NDRE, MNDWI, NDMI, NDBI, NBR, GVS, NDFI
+    MNDWI, NDMI, NDBI, NBR, GVS, NDFI
   ]);
+
+  if (hasRedEdge) {
+    var RE1  = img.select('RE1');
+    var RE2  = img.select('RE2');
+    var RE3  = img.select('RE3');
+    var NIR2 = img.select('NIR2');
+    var IRECI = RE3.subtract(R).divide(RE1.divide(RE2.max(1e-6)).max(1e-6)).rename('IRECI');
+    var NDRE  = NIR2.subtract(RE1).divide(NIR2.add(RE1).max(1e-6)).rename('NDRE');
+    out = out.addBands([IRECI, NDRE]);
+  }
+  return out;
 }
 
 function maskByCSPlus(image) {
@@ -286,9 +350,41 @@ function maskByQA60(image) {
   );
 }
 
+function prepLandsatOptical(collectionId, srcBands, hasCirrusBit, ds, de, roiGeom, cloudMax, applyMask) {
+  return ee.ImageCollection(collectionId)
+    .filterDate(ds, ee.Date(de).advance(1, 'day'))
+    .filterBounds(roiGeom)
+    .filter(ee.Filter.lt('CLOUD_COVER', cloudMax))
+    .map(function(img) {
+      var scaled = img.select(srcBands, COMMON_OPTICAL_BANDS)
+        .multiply(0.0000275)
+        .add(-0.2)
+        .clamp(0, 1);
+      if (applyMask) {
+        var qa = img.select('QA_PIXEL');
+        var mask = qa.bitwiseAnd(1 << 1).eq(0)
+          .and(qa.bitwiseAnd(1 << 3).eq(0))
+          .and(qa.bitwiseAnd(1 << 4).eq(0));
+        if (hasCirrusBit) {
+          mask = mask.and(qa.bitwiseAnd(1 << 2).eq(0));
+        }
+        scaled = scaled.updateMask(mask);
+      }
+      return scaled.copyProperties(img, ['system:time_start']);
+    });
+}
+
+function resolveSensorKey(selectedKey, startDateStr) {
+  if (selectedKey !== 'AUTO') return selectedKey;
+  var yr = parseInt(String(startDateStr).slice(0, 4), 10);
+  if (isNaN(yr) || yr >= 2017) return 'S2';
+  if (yr >= 2013) return 'L89';
+  return 'L57';
+}
+
 function getRandomColor() {
   var palette = [
-    '#0F766E', '#15803D', '#B45309', '#1D4ED8', '#B91C1C',
+    '#047857', '#15803D', '#B45309', '#1D4ED8', '#B91C1C',
     '#7E22CE', '#0369A1', '#4D7C0F', '#BE123C', '#C2410C'
   ];
   return palette[Math.floor(Math.random() * palette.length)];
@@ -302,19 +398,21 @@ var langElems = [];
 
 var TXT = {
   EN: {
-    appTitle:       'Sentinel-2 Land Cover Classifier',
-    appSub:         'Interactive RF, GTB & SVM Classification',
+    appTitle:       'Multi-Sensor LULC Classifier',
+    appSub:         'RF, GTB & SVM · Sentinel-2, Landsat 5–9, SAR & DEM',
     authorPrefix:   'Author:',
     secAoi:         'Area of Interest (AOI)',
     lblAoiSrc:      'Boundary Source',
-    optPublic:      'Public Admin Boundaries (FAO GAUL 2015)',
+    optGaul25:      'FAO GAUL 2025 (Latest UN/FAO)',
+    optGeoBnd:      'geoBoundaries v6.0.0 (Open Global)',
+    optGaul15:      'FAO GAUL 2015 (Legacy)',
     optAsset:       'GEE Asset / Project Shapefile',
     lblAdminLvl:    'Administrative Level',
     optLvl1:        'Province / State (Level 1)',
-    optLvl2:        'District / City (Level 2)',
+    optLvl2:        'Regency / City (Level 2)',
     optLvl0:        'Country (Level 0)',
     lblAdminSearch: 'Region Name',
-    phAdmin:        'e.g. Jawa Barat, Bogor, Indonesia',
+    phAdmin:        'e.g. Jawa Barat, Kota Bogor, Indonesia',
     btnSearchAdmin: 'Search & Load Boundary',
     lblAssetFolder: 'GEE Asset Folder / Project',
     phAssetFolder:  'projects/<your-project>/assets',
@@ -327,11 +425,12 @@ var TXT = {
     btnRect:        'Draw Rectangle',
     btnClearAoi:    'Clear AOI',
 
-    secS2:          'Sentinel-2 Composite',
+    secImg:         'Multi-Sensor Imagery & Predictors',
+    lblSensor:      'Optical Satellite Sensor',
     lblDateRange:   'Date Range (YYYY-MM-DD)',
     lblCloudMax:    'Max Scene Cloud Cover',
     chkMask:        'Apply Pixel Cloud Masking',
-    lblMaskMethod:  'Cloud Masking Algorithm',
+    lblMaskMethod:  'Sentinel-2 Cloud Masking Algorithm',
     optMaskCS:      'Cloud Score+ (Pasquarella et al., 2023)',
     optMaskSCL:     'SCL — Scene Classification Layer (ESA)',
     optMaskQA:      'QA60 — Cloud & Cirrus Bitmask',
@@ -339,7 +438,10 @@ var TXT = {
     optCompMed:     'Annual Median (Default)',
     optCompDry:     'Dry Season (Lowest NDVI Quartile)',
     optCompWet:     'Wet Season (Highest NDVI Quartile)',
-    btnLoadComp:    'Load Sentinel-2 Composite',
+    lblAuxFeat:     'Optional Auxiliary ML Predictors',
+    chkDem:         'Copernicus DEM GLO-30 (Elevation & Slope)',
+    chkSar:         'Sentinel-1 SAR GRD (VV, VH, VV−VH · 2015+)',
+    btnLoadComp:    'Load Satellite Composite',
 
     secModel:       'Classifier & Hyperparameters',
     lblAlgo:        'Algorithm',
@@ -397,13 +499,13 @@ var TXT = {
     resSub:         'Validation metrics & class area breakdown',
     kpiOa:          'Overall Accuracy',
     kpiKappa:       'Kappa',
-    kpiModel:       'Classifier',
+    kpiModel:       'Pipeline',
     valInternalNote:'Internal train/validation split only (no external field-validation dataset loaded).',
     emptyTitle:     'Quick Start Guide',
-    emptyStep1:     'Load an AOI boundary (FAO GAUL / Asset) or draw on the map.',
-    emptyStep2:     'Set dates, cloud mask, and load the Sentinel-2 composite.',
+    emptyStep1:     'Load an AOI (FAO GAUL 2025 / geoBoundaries / Asset) or draw on the map.',
+    emptyStep2:     'Pick sensor & dates (1984–2026), optional DEM/SAR, and load the composite.',
     emptyStep3:     'Add at least 2 classes and digitize or import training samples.',
-    emptyStep4:     'Run classification to view accuracy metrics and area charts.',
+    emptyStep4:     'Run RF, GTB, or SVM to inspect accuracy metrics, area table & charts.',
     calcProg:       'Computing accuracy metrics and class areas...',
     calcFailed:     'Calculation failed',
     totalArea:      'Total Classified Area',
@@ -419,22 +521,24 @@ var TXT = {
     txtActive:      'Active Drawing Class: ',
     btnToggleHide:  'Hide Analytics',
     btnToggleShow:  'Show Analytics',
-    statusReady:    'Ready — select or draw an Area of Interest (AOI).'
+    statusReady:    'Ready — load or draw an Area of Interest (AOI).'
   },
   ID: {
-    appTitle:       'Klasifikasi Tutupan Lahan Sentinel-2',
-    appSub:         'Klasifikasi Interaktif RF, GTB & SVM',
+    appTitle:       'Multi-Sensor LULC Classifier',
+    appSub:         'RF, GTB & SVM · Sentinel-2, Landsat 5–9, SAR & DEM',
     authorPrefix:   'Penulis:',
-    secAoi:         'Area of Interest (AOI)',
+    secAoi:         'Wilayah Kajian (AOI)',
     lblAoiSrc:      'Sumber Batas Wilayah',
-    optPublic:      'Batas Admin Publik (FAO GAUL 2015)',
+    optGaul25:      'FAO GAUL 2025 (Terbaru UN/FAO)',
+    optGeoBnd:      'geoBoundaries v6.0.0 (Global Terbuka)',
+    optGaul15:      'FAO GAUL 2015 (Lama)',
     optAsset:       'Aset GEE / Shapefile Proyek',
     lblAdminLvl:    'Tingkat Administrasi',
     optLvl1:        'Provinsi (Level 1)',
     optLvl2:        'Kabupaten / Kota (Level 2)',
     optLvl0:        'Negara (Level 0)',
     lblAdminSearch: 'Nama Wilayah',
-    phAdmin:        'cth: Jawa Barat, Bogor, Indonesia',
+    phAdmin:        'cth: Jawa Barat, Kota Bogor, Indonesia',
     btnSearchAdmin: 'Cari & Muat Batas Wilayah',
     lblAssetFolder: 'Folder Aset GEE / Proyek',
     phAssetFolder:  'projects/<proyek-anda>/assets',
@@ -447,11 +551,12 @@ var TXT = {
     btnRect:        'Gambar Kotak',
     btnClearAoi:    'Bersihkan AOI',
 
-    secS2:          'Komposit Citra Sentinel-2',
+    secImg:         'Citra Multi-Sensor & Prediktor',
+    lblSensor:      'Sensor Optik Satelit',
     lblDateRange:   'Rentang Tanggal (YYYY-MM-DD)',
     lblCloudMax:    'Batas Tutupan Awan Maks.',
     chkMask:        'Aktifkan Masking Awan Piksel',
-    lblMaskMethod:  'Algoritma Masking Awan',
+    lblMaskMethod:  'Algoritma Masking Awan Sentinel-2',
     optMaskCS:      'Cloud Score+ (Pasquarella et al., 2023)',
     optMaskSCL:     'SCL — Scene Classification Layer (ESA)',
     optMaskQA:      'QA60 — Bitmask Awan & Sirus',
@@ -459,7 +564,10 @@ var TXT = {
     optCompMed:     'Median Tahunan (Default)',
     optCompDry:     'Musim Kemarau (Kuartil NDVI Terendah)',
     optCompWet:     'Musim Hujan (Kuartil NDVI Tertinggi)',
-    btnLoadComp:    'Muat Komposit Sentinel-2',
+    lblAuxFeat:     'Prediktor Tambahan Machine Learning (Opsional)',
+    chkDem:         'Copernicus DEM GLO-30 (Elevasi & Kemiringan)',
+    chkSar:         'Sentinel-1 SAR GRD (VV, VH, VV−VH · 2015+)',
+    btnLoadComp:    'Muat Komposit Satelit',
 
     secModel:       'Model & Hyperparameter',
     lblAlgo:        'Algoritma',
@@ -517,13 +625,13 @@ var TXT = {
     resSub:         'Metrik validasi & rincian luas tutupan lahan',
     kpiOa:          'Akurasi Keseluruhan',
     kpiKappa:       'Kappa',
-    kpiModel:       'Model',
+    kpiModel:       'Pipeline',
     valInternalNote:'Validasi berbasis split internal (tanpa data validasi lapangan eksternal).',
     emptyTitle:     'Panduan Singkat',
-    emptyStep1:     'Muat batas AOI (FAO GAUL / Aset) atau gambar manual di peta.',
-    emptyStep2:     'Atur tanggal, cloud masking, lalu muat komposit Sentinel-2.',
+    emptyStep1:     'Muat batas AOI (FAO GAUL 2025 / geoBoundaries / Aset) atau gambar di peta.',
+    emptyStep2:     'Pilih sensor & tanggal (1984–2026), opsi DEM/SAR, lalu muat komposit.',
     emptyStep3:     'Tambah minimal 2 kelas lalu digitasi atau impor sampel training.',
-    emptyStep4:     'Jalankan klasifikasi untuk melihat akurasi dan grafik luas.',
+    emptyStep4:     'Jalankan RF, GTB, atau SVM untuk melihat akurasi, luas & grafik.',
     calcProg:       'Menghitung akurasi dan luas tiap kelas...',
     calcFailed:     'Perhitungan gagal',
     totalArea:      'Total Luas Terklasifikasi',
@@ -539,12 +647,12 @@ var TXT = {
     txtActive:      'Kelas Digitasi Aktif: ',
     btnToggleHide:  'Sembunyikan Hasil',
     btnToggleShow:  'Tampilkan Hasil',
-    statusReady:    'Siap — pilih atau gambar Area of Interest (AOI).'
+    statusReady:    'Siap — muat atau gambar Wilayah Kajian (AOI).'
   }
 };
 
 // -----------------------------------------------------------------------------
-// 5. UI COMPONENT HELPERS
+// 5. UI COMPONENT HELPERS (1:1 GRAPHITE PRO DESIGN ENGINE)
 // -----------------------------------------------------------------------------
 function T(id, type, widget) {
   langElems.push({id: id, type: type, w: widget});
@@ -634,7 +742,7 @@ function chk(id, val) {
     value: val,
     style: {
       fontSize: '11px',
-      margin: '6px 0 2px 0',
+      margin: '5px 0 2px 0',
       color: THEME.textPrimary,
       fontWeight: 'bold',
       backgroundColor: '#00000000'
@@ -738,7 +846,6 @@ function makeSliderRow(labelId, initValText, sliderWidget) {
   return {panel: container, valueLabel: valLbl};
 }
 
-// Helper to keep bilingual select dropdowns synced by stable option values
 function syncSelectLabels(selectWidget, optionsSpec) {
   var currentVal = selectWidget.getValue();
   var items = optionsSpec.map(function(opt) {
@@ -750,6 +857,13 @@ function syncSelectLabels(selectWidget, optionsSpec) {
   selectWidget.setValue(null, false);
   selectWidget.items().reset(items);
   selectWidget.setValue(nextVal, false);
+}
+
+function buildSensorItems() {
+  return SENSOR_ORDER.map(function(k) {
+    var s = SENSORS[k];
+    return {label: LANG === 'EN' ? s.en : s.id, value: s.key};
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -783,22 +897,22 @@ ui.root.add(leftPanel);
 ui.root.add(mainMap);
 ui.root.add(rightPanel);
 
-Map.style().set({cursor: 'crosshair'});
-Map.setOptions('HYBRID');
-Map.setControlVisibility({
+mainMap.style().set({cursor: 'crosshair'});
+mainMap.setOptions('HYBRID');
+mainMap.setControlVisibility({
   layerList: true,
   mapTypeControl: true,
   drawingToolsControl: true,
   scaleControl: true
 });
-Map.setCenter(118.0, -2.5, 5);
+mainMap.setCenter(107.6, -6.9, 8);
 
-var drawingTools = Map.drawingTools();
+var drawingTools = mainMap.drawingTools();
 drawingTools.setLinked(false);
 while (drawingTools.layers().length() > 0) {
   drawingTools.layers().remove(drawingTools.layers().get(0));
 }
-drawingTools.layers().add(ui.Map.GeometryLayer({geometries: [], name: 'AOI', color: '#0F766E'}));
+drawingTools.layers().add(ui.Map.GeometryLayer({geometries: [], name: 'AOI', color: THEME.accent}));
 
 // Floating Map Status Banner (Top-Left)
 var statusLabel = ui.Label(TXT[LANG].statusReady, {
@@ -824,7 +938,6 @@ var statusPanel = ui.Panel({
 mainMap.add(statusPanel);
 
 function statusBox(msg, level) {
-  // level: false / 'info' | true / 'error' | 'success' | 'warn'
   statusLabel.setValue(String(msg));
   if (level === true || level === 'error') {
     statusPanel.style().set('backgroundColor', THEME.dangerBg);
@@ -845,7 +958,7 @@ function statusBox(msg, level) {
   }
 }
 
-// Floating Map Toolbar (Top-Right: Language Switcher + Analytics Drawer Toggle)
+// Floating Map Toolbar (Top-Right: EN | ID | Hide Analytics)
 var btnEN = ui.Button({
   label: 'EN',
   style: {margin: '0 2px', padding: '0', fontSize: '11px', fontWeight: 'bold', color: THEME.accentDark},
@@ -893,11 +1006,11 @@ function fetchAssetsToDropdown(inputName, dropdownWidget, emptyTextKey) {
     );
     return;
   }
-  var loadTxt = LANG === 'ID' ? 'Memuat aset...' : 'Loading assets...';
+  var loadTxt = LANG === 'EN' ? 'Scanning...' : 'Memindai...';
   dropdownWidget.items().reset([loadTxt]);
   dropdownWidget.setValue(loadTxt, false);
 
-  var cleaned = inputName.replace(/['"]/g, '').trim().replace(/\/$/, '');
+  var cleaned = inputName.replace(/\/+$/, '');
   var possiblePaths = [];
   if (cleaned.indexOf('/') > -1) {
     possiblePaths.push(cleaned);
@@ -957,7 +1070,7 @@ function fetchAssetsToDropdown(inputName, dropdownWidget, emptyTextKey) {
 }
 
 function resetAoiDrawingLayers() {
-  var drawLayers = Map.drawingTools().layers();
+  var drawLayers = mainMap.drawingTools().layers();
   var classLayerNames = STATE.classes.map(function(c) { return '[Sample] ' + c.name; });
   for (var i = drawLayers.length() - 1; i >= 0; i--) {
     var l = drawLayers.get(i);
@@ -965,14 +1078,12 @@ function resetAoiDrawingLayers() {
       drawLayers.remove(l);
     }
   }
-  drawingTools.layers().add(ui.Map.GeometryLayer({geometries: [], name: 'AOI', color: '#0F766E'}));
+  drawingTools.layers().add(ui.Map.GeometryLayer({geometries: [], name: 'AOI', color: THEME.accent}));
 }
 
 // -----------------------------------------------------------------------------
-// 8. LEFT SIDEBAR — HEADER & WORKFLOW CARDS
+// 8. LEFT SIDEBAR — BRAND HEADER & WORKFLOW CARDS 1..6
 // -----------------------------------------------------------------------------
-
-// Brand Header Banner
 var brandHeader = ui.Panel({
   layout: ui.Panel.Layout.flow('vertical'),
   style: {
@@ -984,10 +1095,10 @@ var brandHeader = ui.Panel({
   }
 });
 brandHeader.add(lbl('appTitle', '14px', THEME.textInverse, true, '0 0 2px 0'));
-brandHeader.add(lbl('appSub', '10.5px', '#CBD5E1', false, '0 0 6px 0'));
+brandHeader.add(lbl('appSub', '10.5px', '#D2D2D7', false, '0 0 6px 0'));
 
 var authorRow = ui.Panel([
-  lbl('authorPrefix', '10px', '#94A3B8', false, '0 4px 0 0'),
+  lbl('authorPrefix', '10px', '#A1A1A6', false, '0 4px 0 0'),
   ui.Label(
     'Ridho Gustiawan',
     {
@@ -995,10 +1106,21 @@ var authorRow = ui.Panel([
       color: THEME.accentLink,
       fontWeight: 'bold',
       textDecoration: 'underline',
+      margin: '0 8px 0 0',
+      backgroundColor: '#00000000'
+    },
+    'https://rdhgstwn.vercel.app'
+  ),
+  ui.Label(
+    'GitHub',
+    {
+      fontSize: '10px',
+      color: '#D2D2D7',
+      textDecoration: 'underline',
       margin: '0',
       backgroundColor: '#00000000'
     },
-    'https://github.com/rdhgstwn'
+    'https://github.com/rdhgstwn/Multi-Sensor-LULC-Classifier'
   )
 ], ui.Panel.Layout.flow('horizontal'), {margin: '0', backgroundColor: '#00000000'});
 brandHeader.add(authorRow);
@@ -1009,16 +1131,18 @@ var cardAoi = makeCard(1, 'secAoi');
 cardAoi.add(fieldLbl('lblAoiSrc'));
 
 var AOI_MODE_OPTS = [
-  {key: 'optPublic', value: 'PUBLIC'},
+  {key: 'optGaul25', value: 'GAUL_2025'},
+  {key: 'optGeoBnd', value: 'GEOBOUNDARIES'},
+  {key: 'optGaul15', value: 'GAUL_2015'},
   {key: 'optAsset',  value: 'ASSET'}
 ];
 var selAoiMode = selBox(
   AOI_MODE_OPTS.map(function(o) { return {label: TXT[LANG][o.key], value: o.value}; }),
-  'PUBLIC'
+  'GAUL_2025'
 );
 cardAoi.add(selAoiMode);
 
-// Sub-panel A: FAO GAUL 2015 Public Boundaries
+// Sub-panel A: Public Admin Boundaries (FAO GAUL 2025 / geoBoundaries v6.0.0 / FAO GAUL 2015)
 var panelPublicAoi = ui.Panel({
   layout: ui.Panel.Layout.flow('vertical'),
   style: {margin: '2px 0', padding: '0', backgroundColor: '#00000000'}
@@ -1031,9 +1155,9 @@ var ADMIN_LVL_OPTS = [
 ];
 var selAdminLevel = selBox(
   ADMIN_LVL_OPTS.map(function(o) { return {label: TXT[LANG][o.key], value: o.value}; }),
-  'LEVEL1'
+  'LEVEL2'
 );
-var inpAdminName = inp('phAdmin', 'Jawa Barat');
+var inpAdminName = inp('phAdmin', 'Kota Bogor');
 
 function searchAndLoadAdminROI() {
   var query = inpAdminName.getValue();
@@ -1042,28 +1166,43 @@ function searchAndLoadAdminROI() {
     return;
   }
   query = query.trim();
+  var src = selAoiMode.getValue() || 'GAUL_2025';
   var level = selAdminLevel.getValue();
-  var assetPath = 'FAO/GAUL/2015/level1';
-  var propName = 'ADM1_NAME';
-  if (level === 'LEVEL2') {
-    assetPath = 'FAO/GAUL/2015/level2';
-    propName = 'ADM2_NAME';
-  } else if (level === 'LEVEL0') {
-    assetPath = 'FAO/GAUL/2015/level0';
-    propName = 'ADM0_NAME';
+  var assetPath = '';
+  var filter = null;
+  var srcLabel = '';
+
+  if (src === 'GAUL_2025') {
+    srcLabel = 'FAO GAUL 2025';
+    var gNum = level === 'LEVEL2' ? '2' : (level === 'LEVEL0' ? '0' : '1');
+    assetPath = 'FAO/GAUL/2025/level' + gNum;
+    filter = ee.Filter.or(
+      ee.Filter.stringContains('gaul' + gNum + '_name', query),
+      ee.Filter.stringContains('GAUL' + gNum + '_NAME', query)
+    );
+  } else if (src === 'GEOBOUNDARIES') {
+    srcLabel = 'geoBoundaries v6.0.0';
+    var admTag = level === 'LEVEL2' ? 'ADM2' : (level === 'LEVEL0' ? 'ADM0' : 'ADM1');
+    assetPath = 'WM/geoLab/geoBoundaries/600/' + admTag;
+    filter = ee.Filter.stringContains('shapeName', query);
+  } else {
+    srcLabel = 'FAO GAUL 2015';
+    var lNum = level === 'LEVEL2' ? '2' : (level === 'LEVEL0' ? '0' : '1');
+    assetPath = 'FAO/GAUL/2015/level' + lNum;
+    filter = ee.Filter.stringContains('ADM' + lNum + '_NAME', query);
   }
 
   statusBox(
-    (LANG === 'EN' ? 'Searching FAO GAUL 2015 for "' : 'Mencari di FAO GAUL 2015: "') + query + '"...',
+    (LANG === 'EN' ? 'Searching ' : 'Mencari di ') + srcLabel + ': "' + query + '"...',
     'info'
   );
 
-  var filtered = ee.FeatureCollection(assetPath).filter(ee.Filter.stringContains(propName, query));
+  var filtered = ee.FeatureCollection(assetPath).filter(filter);
   filtered.size().evaluate(function(sz, err) {
     if (err || !sz || sz === 0) {
       statusBox(
         (LANG === 'EN' ? 'Region "' : 'Wilayah "') + query +
-        (LANG === 'EN' ? '" not found in FAO GAUL 2015.' : '" tidak ditemukan di FAO GAUL 2015.'),
+        (LANG === 'EN' ? '" not found in ' : '" tidak ditemukan di ') + srcLabel + '.',
         'error'
       );
       return;
@@ -1071,20 +1210,20 @@ function searchAndLoadAdminROI() {
 
     resetAoiDrawingLayers();
     if (STATE.roiLayer) {
-      Map.remove(STATE.roiLayer);
+      mainMap.remove(STATE.roiLayer);
       STATE.roiLayer = null;
     }
 
     STATE.roi = filtered;
-    Map.centerObject(filtered);
-    STATE.roiLayer = Map.addLayer(
-      filtered.style({color: '#DC2626', fillColor: '#DC262618', width: 2}),
+    mainMap.centerObject(filtered);
+    STATE.roiLayer = mainMap.addLayer(
+      filtered.style({color: '#DC2626', fillColor: '#DC262614', width: 2}),
       {},
-      'AOI [GAUL 2015]: ' + query,
+      'AOI [' + srcLabel + ']: ' + query,
       true
     );
     statusBox(
-      (LANG === 'EN' ? 'AOI loaded: ' : 'AOI dimuat: ') + query +
+      (LANG === 'EN' ? 'AOI loaded: ' : 'AOI dimuat: ') + query + ' · ' + srcLabel +
       ' (' + sz + (LANG === 'EN' ? ' feature' + (sz > 1 ? 's' : '') + ').' : ' fitur).'),
       'success'
     );
@@ -1125,13 +1264,13 @@ var btnLoadSelectedAsset = btn('btnLoadAsset', function() {
       }
       resetAoiDrawingLayers();
       if (STATE.roiLayer) {
-        Map.remove(STATE.roiLayer);
+        mainMap.remove(STATE.roiLayer);
         STATE.roiLayer = null;
       }
       STATE.roi = asset;
-      Map.centerObject(asset);
-      STATE.roiLayer = Map.addLayer(
-        asset.style({color: '#DC2626', fillColor: '#DC262618', width: 2}),
+      mainMap.centerObject(asset);
+      STATE.roiLayer = mainMap.addLayer(
+        asset.style({color: '#DC2626', fillColor: '#DC262614', width: 2}),
         {},
         'AOI Asset: ' + assetId.split('/').pop(),
         true
@@ -1155,9 +1294,9 @@ panelAssetAoi.add(btnLoadSelectedAsset);
 cardAoi.add(panelAssetAoi);
 
 selAoiMode.onChange(function(mode) {
-  var isPublic = (mode === 'PUBLIC');
-  panelPublicAoi.style().set('shown', isPublic);
-  panelAssetAoi.style().set('shown', !isPublic);
+  var isAsset = (mode === 'ASSET');
+  panelPublicAoi.style().set('shown', !isAsset);
+  panelAssetAoi.style().set('shown', isAsset);
 });
 
 // Manual AOI Drawing
@@ -1165,7 +1304,7 @@ function clearGeometry() {
   resetAoiDrawingLayers();
   STATE.roi = null;
   if (STATE.roiLayer) {
-    Map.remove(STATE.roiLayer);
+    mainMap.remove(STATE.roiLayer);
     STATE.roiLayer = null;
   }
   statusBox(LANG === 'EN' ? 'AOI cleared. Search or draw a new area.' : 'AOI dibersihkan. Cari atau gambar area baru.', 'info');
@@ -1175,14 +1314,14 @@ function drawPolygon() {
   clearGeometry();
   drawingTools.setShape('polygon');
   drawingTools.draw();
-  statusBox(LANG === 'EN' ? 'Draw a polygon on the map to define AOI...' : 'Gambar poligon di peta untuk menentukan AOI...', 'info');
+  statusBox(LANG === 'EN' ? 'Draw a polygon on the map to define AOI...' : 'Gambar poligon di peta untuk menentukan AOI...', 'warn');
 }
 
 function drawRectangle() {
   clearGeometry();
   drawingTools.setShape('rectangle');
   drawingTools.draw();
-  statusBox(LANG === 'EN' ? 'Draw a rectangle on the map to define AOI...' : 'Gambar kotak di peta untuk menentukan AOI...', 'info');
+  statusBox(LANG === 'EN' ? 'Draw a rectangle on the map to define AOI...' : 'Gambar kotak di peta untuk menentukan AOI...', 'warn');
 }
 
 cardAoi.add(sep('8px 0 4px 0'));
@@ -1207,22 +1346,38 @@ drawingTools.onDraw(ui.util.debounce(function() {
     drawingTools.setShape(null);
 
     if (STATE.roiLayer) {
-      Map.remove(STATE.roiLayer);
+      mainMap.remove(STATE.roiLayer);
     }
     STATE.roiLayer = ui.Map.Layer(
-      STATE.roi.style({color: '#0F766E', fillColor: '#0F766E18', width: 2}),
+      STATE.roi.style({color: THEME.accent, fillColor: '#04785718', width: 2}),
       {},
       'AOI Boundary'
     );
-    Map.addLayer(STATE.roiLayer);
+    mainMap.add(STATE.roiLayer);
     statusBox(LANG === 'EN' ? 'Custom AOI created.' : 'AOI manual berhasil dibuat.', 'success');
   }
 }, 400));
 
 leftPanel.add(cardAoi);
 
-// --- CARD 2: SENTINEL-2 COMPOSITE ---
-var cardS2 = makeCard(2, 'secS2');
+// --- CARD 2: MULTI-SENSOR IMAGERY & AUXILIARY PREDICTORS ---
+var cardImg = makeCard(2, 'secImg');
+cardImg.add(fieldLbl('lblSensor'));
+var selSensor = selBox(buildSensorItems(), CFG.defaultSensor);
+cardImg.add(selSensor);
+
+var lblSensorInfo = ui.Label(SENSORS[CFG.defaultSensor].noteEn, {
+  fontSize: '10px',
+  color: THEME.textMuted,
+  backgroundColor: THEME.subtleBg,
+  border: '1px solid ' + THEME.border,
+  borderRadius: '5px',
+  padding: '5px 7px',
+  margin: '3px 0 2px 0',
+  stretch: 'horizontal'
+});
+cardImg.add(lblSensorInfo);
+
 var inpStart = ui.Textbox({
   value: CFG.startDate,
   style: {stretch: 'horizontal', fontSize: '11px', color: THEME.textPrimary}
@@ -1231,8 +1386,8 @@ var inpEnd = ui.Textbox({
   value: CFG.endDate,
   style: {stretch: 'horizontal', fontSize: '11px', color: THEME.textPrimary}
 });
-cardS2.add(fieldLbl('lblDateRange'));
-cardS2.add(row2(inpStart, inpEnd));
+cardImg.add(fieldLbl('lblDateRange'));
+cardImg.add(row2(inpStart, inpEnd));
 
 var cloudSlider = sldr(5, 100, CFG.cloudMax, 5);
 var cloudRow = makeSliderRow('lblCloudMax', CFG.cloudMax + '%', cloudSlider);
@@ -1240,7 +1395,7 @@ cloudSlider.onChange(function(v) {
   CFG.cloudMax = Math.round(v);
   cloudRow.valueLabel.setValue(CFG.cloudMax + '%');
 });
-cardS2.add(cloudRow.panel);
+cardImg.add(cloudRow.panel);
 
 var chkMask = chk('chkMask', true);
 var MASK_OPTS = [
@@ -1252,10 +1407,14 @@ var selMask = selBox(
   MASK_OPTS.map(function(o) { return {label: TXT[LANG][o.key], value: o.value}; }),
   'CSPLUS'
 );
+var maskMethodPanel = ui.Panel({
+  widgets: [fieldLbl('lblMaskMethod'), selMask],
+  layout: ui.Panel.Layout.flow('vertical'),
+  style: {margin: '0', padding: '0', backgroundColor: '#00000000'}
+});
 chkMask.onChange(function(v) { selMask.setDisabled(!v); });
-cardS2.add(chkMask);
-cardS2.add(fieldLbl('lblMaskMethod'));
-cardS2.add(selMask);
+cardImg.add(chkMask);
+cardImg.add(maskMethodPanel);
 
 var COMP_OPTS = [
   {key: 'optCompMed', value: 'MEDIAN'},
@@ -1266,10 +1425,44 @@ var selComposite = selBox(
   COMP_OPTS.map(function(o) { return {label: TXT[LANG][o.key], value: o.value}; }),
   'MEDIAN'
 );
-cardS2.add(fieldLbl('lblCompMethod'));
-cardS2.add(selComposite);
-cardS2.add(btn('btnLoadComp', loadComposite, 'primary'));
-leftPanel.add(cardS2);
+cardImg.add(fieldLbl('lblCompMethod'));
+cardImg.add(selComposite);
+
+// Optional Auxiliary ML Predictors (Copernicus DEM GLO-30 & Sentinel-1 SAR)
+cardImg.add(sep('6px 0 4px 0'));
+cardImg.add(fieldLbl('lblAuxFeat'));
+var chkDem = chk('chkDem', true);
+var chkSar = chk('chkSar', false);
+cardImg.add(chkDem);
+cardImg.add(chkSar);
+
+function syncSensorWidgets(sensorKey) {
+  var spec = SENSORS[sensorKey] || SENSORS[CFG.defaultSensor];
+  lblSensorInfo.setValue(LANG === 'EN' ? spec.noteEn : spec.noteId);
+  maskMethodPanel.style().set('shown', spec.isS2);
+
+  // Smart date-range assist if user switches to a sensor whose archive doesn't cover current dates
+  var curStartYr = parseInt(String(inpStart.getValue()).slice(0, 4), 10);
+  if (!isNaN(curStartYr)) {
+    if (sensorKey === 'L57' && (curStartYr < 1984 || curStartYr > 2022)) {
+      inpStart.setValue('2004-01-01');
+      inpEnd.setValue('2004-12-31');
+    } else if (sensorKey === 'S2' && curStartYr < 2017) {
+      inpStart.setValue('2024-01-01');
+      inpEnd.setValue('2024-12-31');
+    } else if (sensorKey === 'L89' && curStartYr < 2013) {
+      inpStart.setValue('2024-01-01');
+      inpEnd.setValue('2024-12-31');
+    }
+  }
+}
+
+selSensor.onChange(function(val) {
+  if (val) syncSensorWidgets(val);
+});
+
+cardImg.add(btn('btnLoadComp', loadComposite, 'primary'));
+leftPanel.add(cardImg);
 
 // --- CARD 3: CLASSIFICATION MODELS ---
 var cardModel = makeCard(3, 'secModel');
@@ -1406,7 +1599,6 @@ leftPanel.add(cardModel);
 // --- CARD 4: CLASSES & TRAINING SAMPLES ---
 var cardClasses = makeCard(4, 'secClasses');
 
-// Optional SHP Sample Import (collapsible to reduce visual noise)
 var chkImportShp = chk('chkImportShp', false);
 var importSamplePanel = makeParamBox(false);
 chkImportShp.onChange(function(v) { importSamplePanel.style().set('shown', v); });
@@ -1535,13 +1727,13 @@ var btnImportSamples = btn('btnImportCls', function() {
     var rawName = classMapInputs[k].nameWidget.getValue();
     var name = rawName ? String(rawName).trim() : ('Class ' + code);
     var rawCol = classMapInputs[k].colorWidget.getValue();
-    var color = rawCol ? String(rawCol).trim() : '#0F766E';
+    var color = rawCol ? String(rawCol).trim() : THEME.accent;
     if (color.indexOf('#') !== 0) { color = '#' + color; }
 
     if (!STATE.classes.some(function(c) { return c.code === code; })) {
       STATE.classes.push({name: name, code: code, color: color});
       var geomLayer = ui.Map.GeometryLayer({geometries: [], name: '[Sample] ' + name, color: color});
-      Map.drawingTools().layers().add(geomLayer);
+      mainMap.drawingTools().layers().add(geomLayer);
       STATE.classLayers[code] = geomLayer;
       if (code >= STATE.nextClassCode) { STATE.nextClassCode = code + 1; }
       newCount++;
@@ -1555,9 +1747,9 @@ var btnImportSamples = btn('btnImportCls', function() {
   STATE.importedTrainingData = STATE.importedTrainingData
     ? STATE.importedTrainingData.merge(formattedFC)
     : formattedFC;
-  if (STATE.importedLayer) { Map.remove(STATE.importedLayer); }
-  STATE.importedLayer = Map.addLayer(
-    STATE.importedTrainingData.style({color: '#0F172A', width: 2, fillColor: '#0F172A44'}),
+  if (STATE.importedLayer) { mainMap.remove(STATE.importedLayer); }
+  STATE.importedLayer = mainMap.addLayer(
+    STATE.importedTrainingData.style({color: '#1D1D1F', width: 2, fillColor: '#1D1D1F44'}),
     {},
     'Imported Asset Samples',
     false
@@ -1708,7 +1900,7 @@ cardClasses.add(btn('btnClearAll', function() {
   STATE.nextClassCode = 0;
   STATE.importedTrainingData = null;
   if (STATE.importedLayer) {
-    Map.remove(STATE.importedLayer);
+    mainMap.remove(STATE.importedLayer);
     STATE.importedLayer = null;
   }
   inpClassCode.setValue('0');
@@ -1742,15 +1934,15 @@ var selExportDest = selBox(
 );
 cardExport.add(selExportDest);
 
-var inpDriveFolder = inp('phOutFolder', 'GEE_Export');
-var inpDriveFile   = inp('phOutFile', 'Sentinel2_LandCover');
+var inpDriveFolder = inp('phOutFolder', 'GEE_Exports');
+var inpDriveFile   = inp('phOutFile', 'MultiSensor_LULC');
 cardExport.add(row2(inpDriveFolder, inpDriveFile));
 
 cardExport.add(fieldLbl('lblScale'));
 var selScale = selBox([
   {label: '10 m (Native Sentinel-2)', value: '10'},
   {label: '20 m', value: '20'},
-  {label: '30 m', value: '30'}
+  {label: '30 m (Native Landsat)', value: '30'}
 ], '10');
 cardExport.add(selScale);
 cardExport.add(btn('btnExport', exportResult, 'primary'));
@@ -1774,7 +1966,6 @@ rightHeaderCard.add(lbl('resTitle', '13px', THEME.textPrimary, true, '0 0 2px 0'
 rightHeaderCard.add(lbl('resSub', '10.5px', THEME.textMuted, false, '0'));
 rightPanel.add(rightHeaderCard);
 
-// KPI Summary Row
 var kpiCard = ui.Panel({
   layout: ui.Panel.Layout.flow('vertical'),
   style: {
@@ -1819,9 +2010,9 @@ var modelMetaRow = ui.Panel({
   layout: ui.Panel.Layout.flow('horizontal'),
   style: {margin: '8px 0 0 0', backgroundColor: '#00000000'}
 });
-modelMetaRow.add(lbl('kpiModel', '10.5px', THEME.textSecondary, true, '0 6px 0 0'));
+modelMetaRow.add(lbl('kpiModel', '10px', THEME.textSecondary, true, '0 5px 0 0'));
 var lblModelVal = ui.Label('—', {
-  fontSize: '10.5px',
+  fontSize: '10px',
   fontWeight: 'bold',
   color: THEME.accentDark,
   margin: '0',
@@ -1846,7 +2037,6 @@ kpiCard.add(validationNotice);
 
 rightPanel.add(kpiCard);
 
-// Area Breakdown & Charts Container
 var areaCard = ui.Panel({
   layout: ui.Panel.Layout.flow('vertical'),
   style: {
@@ -1895,7 +2085,7 @@ function renderEmptyAnalytics() {
 }
 
 // -----------------------------------------------------------------------------
-// 10. CORE WORKFLOW FUNCTIONS
+// 10. CORE MULTI-SENSOR COMPOSITING & ML CLASSIFICATION ENGINE
 // -----------------------------------------------------------------------------
 function loadComposite() {
   if (!STATE.roi) {
@@ -1909,58 +2099,107 @@ function loadComposite() {
     return;
   }
 
-  statusBox(LANG === 'EN' ? 'Loading Sentinel-2 collection...' : 'Memuat koleksi Sentinel-2...', 'info');
+  var chosenKey = selSensor.getValue() || CFG.defaultSensor;
+  var resolvedKey = resolveSensorKey(chosenKey, ds);
+  var spec = SENSORS[resolvedKey];
 
   var roiGeom     = STATE.roi.geometry();
   var maskEnabled = chkMask.getValue();
   var maskMethod  = selMask.getValue();
   var compMethod  = selComposite.getValue();
+  var useDem      = chkDem.getValue();
+  var useSar      = chkSar.getValue();
+  var endYear     = parseInt(String(de).slice(0, 4), 10);
 
-  var s2col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
-    .filterDate(ds, ee.Date(de).advance(1, 'day'))
-    .filterBounds(roiGeom)
-    .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', CFG.cloudMax));
+  statusBox(
+    (LANG === 'EN' ? 'Loading ' : 'Memuat ') + spec.shortName + ' (' + spec.scale + 'm)...',
+    'info'
+  );
 
-  s2col.size().evaluate(function(count, err) {
-    if (err || !count || count === 0) {
+  var rawCountCol;
+  var opticalCol;
+  var hasRedEdge = false;
+  var baseBands = COMMON_OPTICAL_BANDS.slice();
+  var endDateExcl = ee.Date(de).advance(1, 'day');
+
+  if (resolvedKey === 'S2') {
+    hasRedEdge = true;
+    baseBands = COMMON_OPTICAL_BANDS.concat(RED_EDGE_BANDS);
+    var s2RawBands = ['B2', 'B3', 'B4', 'B8', 'B11', 'B12', 'B5', 'B6', 'B7', 'B8A'];
+    var s2col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+      .filterDate(ds, endDateExcl)
+      .filterBounds(roiGeom)
+      .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', CFG.cloudMax));
+    rawCountCol = s2col;
+
+    if (maskEnabled) {
+      if (maskMethod === 'CSPLUS') {
+        var csPlus = ee.ImageCollection('GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED')
+          .filterDate(ds, endDateExcl)
+          .filterBounds(roiGeom);
+        opticalCol = s2col.linkCollection(csPlus, ['cs_cdf']).map(function(img) {
+          return maskByCSPlus(img).select(s2RawBands, baseBands).divide(10000).copyProperties(img, ['system:time_start']);
+        });
+      } else if (maskMethod === 'SCL') {
+        opticalCol = s2col.map(function(img) {
+          return maskBySCL(img).select(s2RawBands, baseBands).divide(10000).copyProperties(img, ['system:time_start']);
+        });
+      } else {
+        opticalCol = s2col.map(function(img) {
+          return maskByQA60(img).select(s2RawBands, baseBands).divide(10000).copyProperties(img, ['system:time_start']);
+        });
+      }
+    } else {
+      opticalCol = s2col.map(function(img) {
+        return img.select(s2RawBands, baseBands).divide(10000).copyProperties(img, ['system:time_start']);
+      });
+    }
+  } else if (resolvedKey === 'L89') {
+    var l8 = prepLandsatOptical('LANDSAT/LC08/C02/T1_L2', ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7'], true, ds, de, roiGeom, CFG.cloudMax, maskEnabled);
+    var l9 = prepLandsatOptical('LANDSAT/LC09/C02/T1_L2', ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7'], true, ds, de, roiGeom, CFG.cloudMax, maskEnabled);
+    opticalCol = l8.merge(l9);
+    rawCountCol = opticalCol;
+  } else {
+    var l5 = prepLandsatOptical('LANDSAT/LT05/C02/T1_L2', ['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B7'], false, ds, de, roiGeom, CFG.cloudMax, maskEnabled);
+    var l7 = prepLandsatOptical('LANDSAT/LE07/C02/T1_L2', ['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B7'], false, ds, de, roiGeom, CFG.cloudMax, maskEnabled);
+    opticalCol = l5.merge(l7);
+    rawCountCol = opticalCol;
+  }
+
+  var sarEligible = useSar && !isNaN(endYear) && endYear >= 2015;
+  var s1Col = sarEligible
+    ? ee.ImageCollection('COPERNICUS/S1_GRD')
+        .filterDate(ds, endDateExcl)
+        .filterBounds(roiGeom)
+        .filter(ee.Filter.eq('instrumentMode', 'IW'))
+        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VH'))
+        .select(['VV', 'VH'])
+    : null;
+
+  var countDict = ee.Dictionary({
+    opticalCount: rawCountCol.size(),
+    sarCount: s1Col ? s1Col.size() : ee.Number(0)
+  });
+
+  countDict.evaluate(function(counts, err) {
+    if (err || !counts || !counts.opticalCount || counts.opticalCount === 0) {
       statusBox(
         LANG === 'EN'
-          ? 'No Sentinel-2 scenes found. Expand date range or raise cloud threshold.'
-          : 'Tidak ada citra Sentinel-2. Perluas rentang tanggal atau naikkan batas awan.',
+          ? 'No ' + spec.shortName + ' scenes found for ' + ds + ' to ' + de + '. Expand dates or raise cloud limit.'
+          : 'Tidak ada citra ' + spec.shortName + ' untuk ' + ds + ' s.d. ' + de + '. Perluas tanggal atau naikkan batas awan.',
         'error'
       );
       return;
     }
 
-    var prepped;
-    if (maskEnabled) {
-      if (maskMethod === 'CSPLUS') {
-        var csPlus = ee.ImageCollection('GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED');
-        prepped = s2col.linkCollection(csPlus, ['cs_cdf']).map(function(img) {
-          return maskByCSPlus(img).select(S2_BANDS).divide(10000).copyProperties(img, ['system:time_start']);
-        });
-      } else if (maskMethod === 'SCL') {
-        prepped = s2col.map(function(img) {
-          return maskBySCL(img).select(S2_BANDS).divide(10000).copyProperties(img, ['system:time_start']);
-        });
-      } else {
-        prepped = s2col.map(function(img) {
-          return maskByQA60(img).select(S2_BANDS).divide(10000).copyProperties(img, ['system:time_start']);
-        });
-      }
-    } else {
-      prepped = s2col.map(function(img) {
-        return img.select(S2_BANDS).divide(10000).copyProperties(img, ['system:time_start']);
-      });
-    }
-
     var composite;
     if (compMethod === 'DRY' || compMethod === 'WET') {
-      var withNdvi = prepped.map(function(img) {
-        var ndviMean = img.normalizedDifference(['B8', 'B4']).reduceRegion({
+      var withNdvi = opticalCol.map(function(img) {
+        var ndviMean = img.normalizedDifference(['NIR', 'RED']).reduceRegion({
           reducer: ee.Reducer.mean(),
           geometry: roiGeom,
-          scale: 30,
+          scale: Math.max(30, spec.scale),
           bestEffort: true,
           maxPixels: 1e9
         }).get('nd');
@@ -1970,34 +2209,75 @@ function loadComposite() {
       var sorted = withNdvi.sort('ndvi_mean', compMethod === 'DRY');
       composite = ee.ImageCollection(sorted.toList(qCount)).median().clip(roiGeom);
     } else {
-      composite = prepped.median().clip(roiGeom);
+      composite = opticalCol.median().clip(roiGeom);
     }
 
-    STATE.compositeImg = computeIndices(composite);
-    Map.centerObject(STATE.roi);
+    var fullStack = computeHarmonizedIndices(composite, hasRedEdge);
+    var activeBands = baseBands.concat(COMMON_INDICES);
+    if (hasRedEdge) {
+      activeBands = activeBands.concat(RED_EDGE_INDICES);
+    }
+
+    var extras = [];
+    if (useDem) {
+      var demImg = ee.ImageCollection('COPERNICUS/DEM/GLO30')
+        .filterBounds(roiGeom)
+        .select('DEM')
+        .mosaic()
+        .setDefaultProjection('EPSG:4326', null, 30)
+        .clip(roiGeom)
+        .rename('ELEV')
+        .unmask(0);
+      var slopeImg = ee.Terrain.slope(demImg).rename('SLOPE').unmask(0);
+      fullStack = fullStack.addBands([demImg, slopeImg]);
+      activeBands = activeBands.concat(['ELEV', 'SLOPE']);
+      extras.push('DEM');
+    }
+
+    var sarUsed = false;
+    if (sarEligible && counts.sarCount && counts.sarCount > 0) {
+      var sarMed = s1Col.median().clip(roiGeom);
+      var vv = sarMed.select('VV').rename('SAR_VV');
+      var vh = sarMed.select('VH').rename('SAR_VH');
+      var ratio = vv.subtract(vh).rename('SAR_RATIO');
+      fullStack = fullStack.addBands([vv, vh, ratio]);
+      activeBands = activeBands.concat(['SAR_VV', 'SAR_VH', 'SAR_RATIO']);
+      extras.push('SAR');
+      sarUsed = true;
+    }
+
+    STATE.compositeImg = fullStack;
+    STATE.activeBands = activeBands;
+    STATE.activeScale = spec.scale;
+    STATE.activeSensorShort = spec.shortName;
+    STATE.activeFeatureSummary = spec.shortName + ' ' + spec.scale + 'm' + (extras.length > 0 ? ' + ' + extras.join('+') : '');
+    CFG.scale = spec.scale;
+    selScale.setValue(String(spec.scale), false);
+
+    mainMap.centerObject(STATE.roi);
 
     if (STATE.compositeLayers.length > 0) {
-      STATE.compositeLayers.forEach(function(layer) { Map.remove(layer); });
+      STATE.compositeLayers.forEach(function(layer) { mainMap.remove(layer); });
       STATE.compositeLayers = [];
     }
 
-    var layerTrueColor = Map.addLayer(
-      composite.select(['B4', 'B3', 'B2']),
+    var layerTrueColor = mainMap.addLayer(
+      composite.select(['RED', 'GREEN', 'BLUE']),
       {min: 0.0, max: 0.3, gamma: 1.4},
-      'Sentinel-2 True Color (RGB)',
+      spec.shortName + ' True Color (RGB)',
       true
     );
-    var layerFalseColor = Map.addLayer(
-      composite.select(['B11', 'B8', 'B4']),
+    var layerFalseColor = mainMap.addLayer(
+      composite.select(['SWIR1', 'NIR', 'RED']),
       {min: 0.0, max: 0.35, gamma: 1.4},
-      'Sentinel-2 False Color (SWIR-NIR-Red)',
+      spec.shortName + ' False Color (SWIR-NIR-Red)',
       false
     );
     STATE.compositeLayers.push(layerTrueColor, layerFalseColor);
 
     Object.keys(VIZ_INDICES).forEach(function(idx) {
       var viz = VIZ_INDICES[idx];
-      var layerIdx = Map.addLayer(
+      var layerIdx = mainMap.addLayer(
         STATE.compositeImg.select(idx),
         {min: viz.min, max: viz.max, palette: viz.palette},
         viz.label,
@@ -2006,9 +2286,34 @@ function loadComposite() {
       STATE.compositeLayers.push(layerIdx);
     });
 
+    if (useDem) {
+      var layerElev = mainMap.addLayer(
+        fullStack.select('ELEV'),
+        {min: 0, max: 2000, palette: ['#2B83BA', '#ABDDA4', '#FFFFBF', '#FDAE61', '#D7191C']},
+        'Copernicus DEM Elevation (m)',
+        false
+      );
+      STATE.compositeLayers.push(layerElev);
+    }
+
+    if (sarUsed) {
+      var layerSar = mainMap.addLayer(
+        fullStack.select(['SAR_VV', 'SAR_VH', 'SAR_RATIO']),
+        {min: [-20, -25, 0], max: [0, -5, 12]},
+        'Sentinel-1 SAR RGB (VV/VH/Ratio)',
+        false
+      );
+      STATE.compositeLayers.push(layerSar);
+    }
+
+    var sarSkipNote = (useSar && !sarUsed)
+      ? (LANG === 'EN' ? ' (SAR skipped: unavailable for period)' : ' (SAR dilewati: tidak tersedia)')
+      : '';
+
     statusBox(
-      (LANG === 'EN' ? 'Composite loaded (' : 'Komposit dimuat (') + count +
-      (LANG === 'EN' ? ' scenes).' : ' citra).'),
+      STATE.activeFeatureSummary + ' · ' + counts.opticalCount +
+      (LANG === 'EN' ? ' scenes (' : ' citra (') + activeBands.length +
+      (LANG === 'EN' ? ' features).' : ' fitur).') + sarSkipNote,
       'success'
     );
   });
@@ -2032,7 +2337,7 @@ function addClassEntry() {
 
   STATE.classes.push({name: name, code: code, color: color});
   var geomLayer = ui.Map.GeometryLayer({geometries: [], name: '[Sample] ' + name, color: color});
-  Map.drawingTools().layers().add(geomLayer);
+  mainMap.drawingTools().layers().add(geomLayer);
   STATE.classLayers[code] = geomLayer;
 
   STATE.nextClassCode++;
@@ -2096,7 +2401,7 @@ function refreshClassSelect() {
       var cls = STATE.classes.filter(function(c) { return c.code === parsed; })[0];
       if (cls) {
         activeClassLabel.setValue(TXT[LANG].txtActive + '[' + cls.code + '] ' + cls.name);
-        Map.drawingTools().setSelected(STATE.classLayers[STATE.activeClass]);
+        mainMap.drawingTools().setSelected(STATE.classLayers[STATE.activeClass]);
       }
     },
     style: {stretch: 'horizontal', fontSize: '11px', margin: '2px 0'}
@@ -2138,8 +2443,8 @@ function buildClassifier() {
 }
 
 function runClassification() {
-  if (!STATE.compositeImg) {
-    statusBox(LANG === 'EN' ? 'Load Sentinel-2 composite first.' : 'Muat komposit Sentinel-2 terlebih dahulu.', 'warn');
+  if (!STATE.compositeImg || STATE.activeBands.length === 0) {
+    statusBox(LANG === 'EN' ? 'Load a satellite composite first.' : 'Muat komposit satelit terlebih dahulu.', 'warn');
     return;
   }
   if (STATE.classes.length < 2) {
@@ -2179,7 +2484,6 @@ function runClassification() {
     combinedFC = manualFC;
   }
 
-  // Ensure analytics panel is visible when running
   if (!STATE.rightPanelShown) {
     STATE.rightPanelShown = true;
     rightPanel.style().set('shown', true);
@@ -2187,14 +2491,15 @@ function runClassification() {
   }
 
   var algo = selAlgo.getValue();
-  statusBox((LANG === 'EN' ? 'Training ' : 'Melatih ') + algo + '...', 'info');
+  statusBox((LANG === 'EN' ? 'Training ' : 'Melatih ') + algo + ' (' + STATE.activeFeatureSummary + ')...', 'info');
 
-  var img = STATE.compositeImg.select(ALL_BANDS);
+  var bandsToUse = STATE.activeBands;
+  var img = STATE.compositeImg.select(bandsToUse);
   var sampledPixels = img.sampleRegions({
     collection: combinedFC,
     properties: [CFG.classProp],
-    scale: CFG.scale,
-    tileScale: 4
+    scale: STATE.activeScale,
+    tileScale: 8
   });
   var randomizedPixels = sampledPixels.randomColumn('rand', CFG.seed);
   var trainData = randomizedPixels.filter(ee.Filter.lt('rand', CFG.splitRatio));
@@ -2203,7 +2508,7 @@ function runClassification() {
   var classifier = buildClassifier().train({
     features: trainData,
     classProperty: CFG.classProp,
-    inputProperties: ALL_BANDS
+    inputProperties: bandsToUse
   });
 
   STATE.classifiedImg = img.classify(classifier).rename('classification');
@@ -2211,7 +2516,6 @@ function runClassification() {
   STATE.usedAlgo = algo;
   STATE.isComputed = true;
 
-  // Remap non-contiguous / arbitrary class codes to 0..N-1 for exact discrete color rendering
   var sortedClasses = STATE.classes.slice().sort(function(a, b) { return a.code - b.code; });
   var sortedCodes   = sortedClasses.map(function(c) { return c.code; });
   var seqIndices    = sortedClasses.map(function(_, idx) { return idx; });
@@ -2219,12 +2523,12 @@ function runClassification() {
   var displayImg    = STATE.classifiedImg.remap(sortedCodes, seqIndices);
 
   if (STATE.classifiedLayer) {
-    Map.remove(STATE.classifiedLayer);
+    mainMap.remove(STATE.classifiedLayer);
   }
-  STATE.classifiedLayer = Map.addLayer(
+  STATE.classifiedLayer = mainMap.addLayer(
     displayImg,
     {min: 0, max: Math.max(0, sortedCodes.length - 1), palette: sortedPalette},
-    'Land Cover (' + algo + ')',
+    'LULC (' + algo + ' · ' + STATE.activeSensorShort + ')',
     true
   );
 
@@ -2235,7 +2539,7 @@ function runClassification() {
 function calculateResults() {
   kpiOA.valueLabel.setValue('...');
   kpiKappa.valueLabel.setValue('...');
-  lblModelVal.setValue(STATE.usedAlgo);
+  lblModelVal.setValue(STATE.usedAlgo + ' · ' + STATE.activeFeatureSummary);
   areaCard.clear();
   areaCard.add(lblD(TXT[LANG].calcProg, '11px', THEME.textSecondary, false));
 
@@ -2248,8 +2552,9 @@ function calculateResults() {
     area: ee.Image.pixelArea().addBands(STATE.classifiedImg).reduceRegion({
       reducer: ee.Reducer.sum().group({groupField: 1, groupName: 'kelas'}),
       geometry: STATE.roi.geometry(),
-      scale: CFG.scale,
+      scale: STATE.activeScale,
       maxPixels: CFG.maxPix,
+      tileScale: 8,
       bestEffort: true
     })
   });
@@ -2282,7 +2587,7 @@ function drawResultsUI() {
 
   kpiOA.valueLabel.setValue(oaVal);
   kpiKappa.valueLabel.setValue(kpVal);
-  lblModelVal.setValue(STATE.usedAlgo);
+  lblModelVal.setValue(STATE.usedAlgo + ' · ' + STATE.activeFeatureSummary);
   validationNotice.style().set('shown', STATE.hasManualSamples && !STATE.hasAssetSamples);
 
   areaCard.clear();
@@ -2302,7 +2607,7 @@ function drawResultsUI() {
       code: code,
       ha: ha,
       name: cls ? cls.name : ('Class ' + code),
-      color: cls ? cls.color : '#64748B'
+      color: cls ? cls.color : '#6E6E73'
     };
   });
 
@@ -2402,9 +2707,9 @@ function exportResult() {
     return;
   }
   var folder = inpDriveFolder.getValue();
-  folder = folder ? String(folder).trim() : 'GEE_Export';
+  folder = folder ? String(folder).trim() : 'GEE_Exports';
   var fileName = inpDriveFile.getValue();
-  fileName = fileName ? String(fileName).trim() : 'Sentinel2_LandCover';
+  fileName = fileName ? String(fileName).trim() : 'MultiSensor_LULC';
   var scale = parseInt(selScale.getValue(), 10);
   var dest  = selExportDest.getValue();
   var geom  = STATE.roi.geometry().bounds();
@@ -2466,12 +2771,18 @@ function switchLang(langCode) {
     else if (e.type === 'textbox') { e.w.setPlaceholder(text); }
   });
 
-  // Sync all translated dropdown menus
   syncSelectLabels(selAoiMode, AOI_MODE_OPTS);
   syncSelectLabels(selAdminLevel, ADMIN_LVL_OPTS);
   syncSelectLabels(selMask, MASK_OPTS);
   syncSelectLabels(selComposite, COMP_OPTS);
   syncSelectLabels(selExportDest, DEST_OPTS);
+
+  var curSensor = selSensor.getValue() || CFG.defaultSensor;
+  selSensor.setValue(null, false);
+  selSensor.items().reset(buildSensorItems());
+  selSensor.setValue(curSensor, false);
+  var spec = SENSORS[curSensor] || SENSORS[CFG.defaultSensor];
+  lblSensorInfo.setValue(LANG === 'EN' ? spec.noteEn : spec.noteId);
 
   if (selRoiAsset.items().get(0) === TXT.ID.selEmpty || selRoiAsset.items().get(0) === TXT.EN.selEmpty) {
     selRoiAsset.setValue(null, false);
@@ -2502,13 +2813,10 @@ function switchLang(langCode) {
   } else {
     renderEmptyAnalytics();
   }
-
-  if (!STATE.roi && !STATE.isComputed) {
+  if (!STATE.roi && !STATE.compositeImg) {
     statusBox(TXT[LANG].statusReady, 'info');
   }
 }
 
-// Initialize app (default EN — keep initial Select widget selections intact)
-renderEmptyAnalytics();
-refreshClassList();
-refreshClassSelect();
+// Initial render
+switchLang('EN');

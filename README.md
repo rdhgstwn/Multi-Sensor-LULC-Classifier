@@ -11,7 +11,7 @@
 
 Interactive multi-sensor **Google Earth Engine (GEE)** application for supervised **Land Use / Land Cover (LULC)** classification across **1984–2026**, harmonizing **Sentinel-2 SR (`10 m`)**, **Landsat 8 & 9 (`30 m`)**, and **Landsat 5 & 7 (`30 m`)** with optional **Copernicus DEM GLO-30** and **Sentinel-1 SAR** machine learning predictors.
 
-**[Open Live GEE App](https://ee-rdhgstwnn18.projects.earthengine.app/view/multi-sensor-lulc-classifier)** · **[Portfolio (rdhgstwn.vercel.app)](https://rdhgstwn.vercel.app)**
+**[Open Live GEE App](https://ee-rdhgstwnn18.projects.earthengine.app/view/multi-sensor-lulc-classifier)** · **[Portfolio (rdhgstwn.my.id)](https://rdhgstwn.my.id)**
 
 ![Multi-Sensor LULC Classifier Interface](assets/preview.png)
 
@@ -94,4 +94,4 @@ Multi-Sensor-LULC-Classifier/
 
 ## License & Author
 
-Licensed under the [MIT License](./LICENSE) — built by **Ridho Gustiawan** ([Portfolio](https://rdhgstwn.vercel.app) · [GitHub](https://github.com/rdhgstwn) · [LinkedIn](https://www.linkedin.com/in/rdhgstwn)).
+Licensed under the [MIT License](./LICENSE) — built by **Ridho Gustiawan** ([Portfolio](https://rdhgstwn.my.id) · [GitHub](https://github.com/rdhgstwn) · [LinkedIn](https://www.linkedin.com/in/rdhgstwn)).

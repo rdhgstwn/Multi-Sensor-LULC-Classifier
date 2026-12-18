@@ -1,6 +1,6 @@
 // =============================================================================
 // Multi-Sensor LULC Classifier (Google Earth Engine App) — v2.0
-// Author : Ridho Gustiawan (https://rdhgstwn.vercel.app | https://github.com/rdhgstwn)
+// Author : Ridho Gustiawan (https://rdhgstwn.my.id | https://github.com/rdhgstwn)
 // License: MIT
 //
 // Interactive Land Use / Land Cover (LULC) classification (1984–2026) using
@@ -1109,7 +1109,7 @@ var authorRow = ui.Panel([
       margin: '0 8px 0 0',
       backgroundColor: '#00000000'
     },
-    'https://rdhgstwn.vercel.app'
+    'https://rdhgstwn.my.id'
   ),
   ui.Label(
     'GitHub',
